@@ -1,7 +1,8 @@
-name: Release
+name: Linux-Pakete
 
-# Baut bei einem Versions-Tag (z.B. v0.1.0-beta.1) Windows (Installer + portable) und Linux (AppImage)
-# und legt sie als Vorabversion im Bereich "Releases" ab. Manuell startbar über "Run workflow" (nur Build, ohne Release).
+# Baut die Linux-Pakete (AppImage und RPM für Fedora). Von Hand startbar über "Actions -> Linux-Pakete -> Run workflow";
+# das Ergebnis liegt danach unten im Lauf unter "Artifacts". Bei einem Versions-Tag (v*) wird zusätzlich ein Release angelegt.
+# Windows (Installer + portable) ist vorbereitet (npm run dist:win), im Workflow aber vorerst nicht aktiv.
 on:
   push:
     tags: ['v*']
@@ -11,46 +12,33 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            script: dist:win
-          - os: ubuntu-latest
-            script: dist:linux
-    runs-on: ${{ matrix.os }}
+  linux:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: RPM-Werkzeug installieren
+        run: sudo apt-get update && sudo apt-get install -y rpm
       - name: Abhängigkeiten installieren
         run: npm install --no-audit --no-fund
-      - name: Bauen
-        run: npm run ${{ matrix.script }}
+      - name: Pakete bauen (AppImage + RPM)
+        run: npm run dist:linux
       - name: Ergebnis als Artefakt sichern
         uses: actions/upload-artifact@v4
         with:
-          name: atom-${{ matrix.os }}
+          name: atom-linux
           path: |
-            dist/*.exe
             dist/*.AppImage
+            dist/*.rpm
           if-no-files-found: error
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
-      - name: Release anlegen
+      - name: Release anlegen (nur bei Tag)
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*
+          files: |
+            dist/*.AppImage
+            dist/*.rpm
           prerelease: true
           generate_release_notes: true
