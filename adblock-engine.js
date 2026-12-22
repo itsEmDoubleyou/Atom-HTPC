@@ -18,6 +18,7 @@ const path = require('path');
 const { ElectronBlocker, fromElectronDetails } = require('@ghostery/adblocker-electron');
 const { readAdblockerSettings, adblockerEnginePath, adblockerEngineMetaPath, adblockerLogPath, normalizeAdblockerSettings } = require('./settings-store');
 const { createUpdater, buildInWorker } = require('./adblock-updater');
+const requestHooks = require('./request-hooks');
 
 let tldParse = null;
 try {
@@ -320,7 +321,8 @@ function installAdblocking(blocker, targetSession, { getSettings = () => current
   }
   if (blocker.config.loadNetworkFilters === true) {
     targetSession.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, handlers.onHeadersReceived);
-    targetSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, handlers.onBeforeRequest);
+    // über den gemeinsamen Hook (request-hooks.js): dieselbe Sitzung teilt sich den einen onBeforeRequest-Listener mit anderen Bausteinen
+    requestHooks.setBeforeRequest(targetSession, 'adblock', handlers.onBeforeRequest);
   }
   return handlers;
 }

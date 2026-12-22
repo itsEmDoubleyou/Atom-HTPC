@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, screen, session, WebContentsView, shell, webContents } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, session, WebContentsView, shell, webContents, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -21,6 +21,8 @@ const {
   readRemoteSettings, writeRemoteSettings, normalizeRemoteTouch,
   normalizeControllerSettings, normalizeScreensaverSettings, normalizeAdblockerSettings, mergeKeyboardSettings
 } = require('./settings-store');
+const requestHooks = require('./request-hooks');
+const { createThumbnailHandler, createHeadCheck } = require('./thumbnail-upgrade');
 const { createScreensaver } = require('./screensaver-service');
 const storageTools = require('./storage-tools');
 const { createIntro } = require('./intro-service');
@@ -195,6 +197,18 @@ const DESKTOP_CHROME_USER_AGENT = buildDesktopChromeUserAgent();
 // Fernseher aus - deshalb gibt sich die Ansicht als Smart-TV aus (Kennung wie bei Samsung-Fernsehern).
 const TV_USER_AGENT =
   'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) 76.0.3809.146/6.0 TV Safari/537.36';
+// Vorschaubilder der YouTube-TV-Ansicht größer anfordern (thumbnail-upgrade.js). Gilt nur für Ansichten, die als TV-App laufen.
+const tvWebContentsIds = new Set();
+const thumbnailHandler = createThumbnailHandler({
+  isTvContents: (id) => tvWebContentsIds.has(id),
+  existsImpl: createHeadCheck(net)
+});
+const thumbnailSessions = new WeakSet();
+function prepareThumbnailSession(sess) {
+  if (!sess || thumbnailSessions.has(sess)) return;
+  thumbnailSessions.add(sess);
+  requestHooks.setBeforeRequest(sess, 'thumbnails', thumbnailHandler);
+}
 const TV_BACK_KEY = 'Escape';        // diese Taste schickt "zurück" an YouTube TV
 const TV_BACK_LONG_MS = 500;         // B/Backspace so lange halten = App minimieren, kürzer = "zurück" an YouTube
 const TV_BACK_SUPPRESS_MS = 2500;    // nach dem Minimieren per langem B startet B auf der Startseite den Bildschirmschoner nicht (B ist noch gedrückt)
@@ -225,6 +239,12 @@ function createAppView(url, { browser = false, tv = false } = {}) {
   const view = new WebContentsView({ webPreferences });
   view.setBackgroundColor(APP_VIEW_BACKGROUND); // WebContentsView ist standardmäßig weiß, verhindert Aufblitzen
   view.webContents.setUserAgent(tv ? TV_USER_AGENT : DESKTOP_CHROME_USER_AGENT);
+  if (tv) {
+    const tvId = view.webContents.id;
+    tvWebContentsIds.add(tvId);
+    view.webContents.once('destroyed', () => tvWebContentsIds.delete(tvId));
+    prepareThumbnailSession(view.webContents.session);
+  }
   view.webContents.on('before-input-event', handleGlobalInput);
   // Neue Seite in der sichtbaren App: "Eingabefeld fokussiert" und "Seite nimmt Backspace" der alten Seite sind hinfällig. Beim Verlassen
   // einer Seite meldet der Browser kein Fokus-Ende - ohne diese Rücksetzung blieben B und der App-Umschalter (RB halten) gesperrt,
