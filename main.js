@@ -21,7 +21,6 @@ const {
   readRemoteSettings, writeRemoteSettings, normalizeRemoteTouch,
   normalizeControllerSettings, normalizeScreensaverSettings, normalizeAdblockerSettings, mergeKeyboardSettings
 } = require('./settings-store');
-const { buildChromeIdentity, applyChromeIdentity } = require('./chrome-identity');
 const { createScreensaver } = require('./screensaver-service');
 const storageTools = require('./storage-tools');
 const { createIntro } = require('./intro-service');
@@ -189,12 +188,7 @@ function buildDesktopChromeUserAgent(chromeVersion = process.versions.chrome) {
   const version = /^\d+$/.test(major) ? `${major}.0.0.0` : '131.0.0.0';
   return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version} Safari/537.36`;
 }
-// Auftreten nach außen wie ein normaler Google Chrome (chrome-identity.js): Kennung passend zum Betriebssystem, Marke "Google Chrome" in
-// navigator.userAgentData und in den Sec-CH-UA-Kopfzeilen. Google lehnt die Anmeldung sonst ab ("Dieser Browser oder diese App ist
-// unter Umständen nicht sicher"). Die Standard-Kennung der App (auch die der fremden iFrames, die sonst "Electron/x" enthält) ist dieselbe.
-const CHROME_IDENTITY = buildChromeIdentity();
-const DESKTOP_CHROME_USER_AGENT = CHROME_IDENTITY.userAgent;
-app.userAgentFallback = DESKTOP_CHROME_USER_AGENT;
+const DESKTOP_CHROME_USER_AGENT = buildDesktopChromeUserAgent();
 
 // YouTube TV (https://www.youtube.com/tv): die Oberfläche für Fernseher und Konsolen, bedienbar mit Controller (Steuerkreuz)
 // und vom Handy aus (Anmeldung/Verknüpfung über den TV-Code in den YouTube-Einstellungen). YouTube liefert sie nur an
@@ -215,33 +209,6 @@ function isYoutubeTvUrl(url) {
   }
 }
 
-// Je Sitzung (jedes Profil hat eine eigene): Standard-Kennung setzen und die Client-Hint-Kopfzeilen (Sec-CH-UA*) ergänzen, die Electron
-// von sich aus nicht mitschickt. Nur für Anfragen mit der Chrome-Kennung (die Smart-TV-Ansicht von YouTube bleibt unberührt).
-// Hinweis: Der Werbeblocker belegt nur onBeforeRequest/onHeadersReceived, onBeforeSendHeaders ist frei.
-const chromeSessions = new WeakSet();
-function prepareChromeSession(sess) {
-  if (!sess || chromeSessions.has(sess)) return;
-  chromeSessions.add(sess);
-  const meta = CHROME_IDENTITY.userAgentMetadata;
-  const brands = meta.brands.map((b) => `"${b.brand}";v="${b.version}"`).join(', ');
-  try {
-    sess.setUserAgent(DESKTOP_CHROME_USER_AGENT);
-    sess.webRequest.onBeforeSendHeaders((details, callback) => {
-      const headers = details.requestHeaders;
-      if (headers['User-Agent'] === DESKTOP_CHROME_USER_AGENT) {
-        headers['sec-ch-ua'] = brands;
-        headers['sec-ch-ua-mobile'] = '?0';
-        headers['sec-ch-ua-platform'] = `"${meta.platform}"`;
-      }
-      callback({ requestHeaders: headers });
-    });
-  } catch (err) {
-    console.error('Chrome-Kennung der Sitzung konnte nicht gesetzt werden:', err && err.message);
-  }
-}
-// Ansichten mit Chrome-Identität über die Debug-Schnittstelle: dürfen von der Eingabe-Anbindung (unten) nicht getrennt werden
-const identityViews = new WeakSet();
-
 // Erzeugt eine neue, dauerhaft laufende View für eine App. Läuft mit eigenem Preload
 // (app-view-preload.js: Fokus-Tracking, Controller-Steuerung, Mauszeiger, Scrollen und
 // Bildschirmtastatur), NICHT mit dem vollen preload.js - externe Seiten bekommen keinen
@@ -258,11 +225,6 @@ function createAppView(url, { browser = false, tv = false } = {}) {
   const view = new WebContentsView({ webPreferences });
   view.setBackgroundColor(APP_VIEW_BACKGROUND); // WebContentsView ist standardmäßig weiß, verhindert Aufblitzen
   view.webContents.setUserAgent(tv ? TV_USER_AGENT : DESKTOP_CHROME_USER_AGENT);
-  prepareChromeSession(view.webContents.session);
-  if (!tv) {
-    identityViews.add(view.webContents);
-    applyChromeIdentity(view.webContents, { identity: CHROME_IDENTITY, log: (...a) => console.error(...a) }); // wirkt ab dem ersten Laden
-  }
   view.webContents.on('before-input-event', handleGlobalInput);
   // Neue Seite in der sichtbaren App: "Eingabefeld fokussiert" und "Seite nimmt Backspace" der alten Seite sind hinfällig. Beim Verlassen
   // einer Seite meldet der Browser kein Fokus-Ende - ohne diese Rücksetzung blieben B und der App-Umschalter (RB halten) gesperrt,
@@ -333,7 +295,6 @@ function attachInputDebugger(wc) {
 
 function detachInputDebuggers() {
   for (const wc of debuggerViews) {
-    if (identityViews.has(wc)) continue; // die Chrome-Identität (chrome-identity.js) braucht die Verbindung dauerhaft
     try {
       if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
     } catch (err) { /* schon getrennt */ }
